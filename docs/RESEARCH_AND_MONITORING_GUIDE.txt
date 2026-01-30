@@ -1,0 +1,375 @@
+RESEARCH TASK SPAWNING & FILE MONITORING - QUICK REFERENCE
+===========================================================
+
+This guide provides quick reference for the new research task spawning
+and watchdog-based file monitoring features.
+
+TABLE OF CONTENTS
+-----------------
+1. Research Task Spawning
+2. Watchdog-based Monitoring
+3. Log Tailing
+4. Configuration
+5. Common Patterns
+6. Troubleshooting
+
+═══════════════════════════════════════════════════════════════════════
+
+1. RESEARCH TASK SPAWNING
+--------------------------
+
+AUTOMATIC TRIGGERING
+When a test fails with the same signature N times (default: 2), a research
+task is automatically spawned to investigate the root cause.
+
+Example:
+```python
+from orch.supervisor import Supervisor, ToolConfig
+
+tools = ToolConfig(
+    codex_cli="codex",
+    codex_research_args=["--json", "--search"],
+    failure_duplicate_threshold=2,  # spawn after 2 failures
+)
+
+supervisor = Supervisor(repo_root, store, tmux, tools)
+
+# Workers run tests...
+# If a test fails twice with same signature:
+# → Research task spawned automatically!
+```
+
+MANUAL TRIGGERING
+You can also spawn research tasks manually:
+
+```python
+from orch.researcher import FailureSignature
+
+failure_sig = FailureSignature(
+    name="test_login.py::test_auth",
+    fingerprint="test_login.py::test_auth|auth.py:42"
+)
+
+supervisor.spawn_research_task(
+    run_id="run_abc123",
+    failure_sig=failure_sig,
+    research_id="research_auth_issue"
+)
+```
+
+RESEARCH TASK BEHAVIOR
+- Creates new tmux window: research_<id>
+- Uses research_args instead of worker_args
+- Writes prompt to: artifacts/<research_id>_prompt.txt
+- Logs output to: logs/<research_id>.log
+- Research deliverable: artifacts/research_<id>.md
+
+RESEARCH PROMPT
+The research agent is instructed to:
+1. Search the codebase for failing test and related code
+2. Analyze recent changes
+3. Search documentation/issues for similar failures
+4. Identify root cause
+5. Propose fix strategy (but NOT implement yet)
+
+═══════════════════════════════════════════════════════════════════════
+
+2. WATCHDOG-BASED MONITORING
+-----------------------------
+
+BASIC USAGE
+```python
+from orch.watcher import RunWatcher
+
+def on_event(event):
+    print(f"Event: {event['event']}")
+
+with RunWatcher(run_root, on_event=on_event) as watcher:
+    # Watcher monitors files in background
+    # Callbacks are invoked when changes detected
+    pass  # Auto-cleanup on exit
+```
+
+AVAILABLE CALLBACKS
+
+1. on_event - Called for any new event
+```python
+def on_event(event: dict):
+    # event = {
+    #   "ts": "2026-01-30T...",
+    #   "run_id": "abc123",
+    #   "actor": "agent_01",
+    #   "event": "test_failed",
+    #   "data": {...}
+    # }
+    pass
+```
+
+2. on_log_update - Called when log files change
+```python
+def on_log_update(agent_id: str, log_path: Path):
+    # agent_id = "agent_01"
+    # log_path = Path("/path/to/logs/agent_01.log")
+    pass
+```
+
+3. on_worker_done - Called when workers complete
+```python
+def on_worker_done(actor: str):
+    # actor = "agent_01" or "worker:task_id"
+    pass
+```
+
+INTEGRATION WITH SUPERVISOR
+```python
+from orch.supervisor_with_watcher import SupervisorWithWatcher
+
+supervisor = Supervisor(...)
+with SupervisorWithWatcher(supervisor, store) as monitored:
+    run_id = supervisor.start_run("Task...")
+    monitored.start_monitoring_run(run_id)
+
+    # Event-driven monitoring now active!
+    # Callbacks handle events automatically
+```
+
+MONITORING MULTIPLE RUNS
+```python
+monitored = SupervisorWithWatcher(supervisor, store)
+monitored.start_monitoring_run("run_1")
+monitored.start_monitoring_run("run_2")
+# Both runs monitored simultaneously
+monitored.stop_all_monitoring()
+```
+
+═══════════════════════════════════════════════════════════════════════
+
+3. LOG TAILING
+--------------
+
+WATCH WINDOW (All Logs)
+Creates a window that tails all worker logs:
+
+```python
+from orch.tmux import TmuxManager, TmuxConfig
+
+tmux = TmuxManager(TmuxConfig())
+
+tmux.create_watch_window(
+    session="orch_abc123",
+    window="watch",
+    run_root="/path/to/.orchestrator/runs/abc123"
+)
+
+# Attaches to session:
+# tmux attach -t orch_abc123
+# Then switch to 'watch' window to see all logs
+```
+
+TAIL SPECIFIC LOGS
+Tail only certain log files:
+
+```python
+log_files = [
+    "/path/to/logs/agent_01.log",
+    "/path/to/logs/agent_02.log",
+    "/path/to/logs/research_xyz.log",
+]
+
+tmux.create_tail_window(
+    session="orch_abc123",
+    window="tail_workers",
+    log_files=log_files
+)
+```
+
+WHEN TO USE
+- Watch window: See all activity across all workers
+- Tail window: Focus on specific workers/research tasks
+- Can create multiple tail windows for different groups
+
+═══════════════════════════════════════════════════════════════════════
+
+4. CONFIGURATION
+----------------
+
+CONFIG.YAML
+```yaml
+orchestrator:
+  failure_duplicate_threshold: 2  # Research after N failures
+
+codex:
+  cli: "codex"
+  worker_args:
+    - "--json"
+    - "--full-auto"
+  research_args:
+    - "--json"
+    - "--search"      # Enable search for research
+    - "--deep-dive"   # Optional: more thorough analysis
+```
+
+PROGRAMMATIC CONFIG
+```python
+from orch.config import AppConfig, CodexCfg, OrchestratorCfg
+
+config = AppConfig(
+    orchestrator=OrchestratorCfg(
+        failure_duplicate_threshold=3,  # Custom threshold
+    ),
+    codex=CodexCfg(
+        research_args=["--json", "--search", "--deep-dive"],
+    ),
+)
+```
+
+TOOLCONFIG
+```python
+tools = ToolConfig(
+    codex_cli="codex",
+    codex_worker_args=["--json", "--full-auto"],
+    codex_research_args=["--json", "--search"],
+    failure_duplicate_threshold=2,
+)
+```
+
+═══════════════════════════════════════════════════════════════════════
+
+5. COMMON PATTERNS
+------------------
+
+PATTERN 1: Full Monitoring Stack
+```python
+# Setup
+supervisor = Supervisor(repo_root, store, tmux, tools)
+monitored = SupervisorWithWatcher(supervisor, store)
+
+# Start run
+run_id = supervisor.start_run("Fix bugs")
+run_root = store.run_root(run_id)
+reg = store.read_registry(run_id)
+
+# Enable all monitoring
+monitored.start_monitoring_run(run_id)  # Event-driven
+tmux.create_watch_window(reg.session_name, "watch", str(run_root))  # Visual
+
+# Run workers
+success = supervisor.monitor_workers(run_id)  # Polling
+
+# Research tasks spawn automatically on duplicate failures
+```
+
+PATTERN 2: Custom Research Threshold
+```python
+# More aggressive: research after first failure
+tools = ToolConfig(failure_duplicate_threshold=1)
+
+# More conservative: research after 5 failures
+tools = ToolConfig(failure_duplicate_threshold=5)
+
+# Disable auto-research: very high threshold
+tools = ToolConfig(failure_duplicate_threshold=999)
+```
+
+PATTERN 3: Event-Driven Actions
+```python
+def on_event(event):
+    if event["event"] == "research_started":
+        print(f"🔍 Research started: {event['data']['signature']}")
+    elif event["event"] == "worker_failed":
+        print(f"❌ Worker failed: {event['actor']}")
+
+watcher = RunWatcher(run_root, on_event=on_event)
+watcher.start()
+```
+
+PATTERN 4: Log Error Detection
+```python
+def on_log_update(agent_id, log_path):
+    # Read recent log content
+    with log_path.open("r") as f:
+        f.seek(0, 2)
+        size = f.tell()
+        f.seek(max(0, size - 1024))
+        recent = f.read()
+
+    if "ERROR" in recent or "CRITICAL" in recent:
+        print(f"⚠️  Error detected in {agent_id} logs!")
+        # Could trigger alert, escalation, etc.
+
+watcher = RunWatcher(run_root, on_log_update=on_log_update)
+```
+
+═══════════════════════════════════════════════════════════════════════
+
+6. TROUBLESHOOTING
+------------------
+
+ISSUE: Research not spawning
+SOLUTION:
+- Check failure_duplicate_threshold in config
+- Verify test output matches expected format
+- Check events.ndjson for test_failed events
+- Look for research_escalation_triggered event
+
+ISSUE: Watcher not detecting events
+SOLUTION:
+- Ensure watchdog is installed: pip install watchdog
+- Check that events.ndjson exists and is being written to
+- Verify watcher.start() was called
+- Check for errors in watcher callbacks
+
+ISSUE: Log tailing window empty
+SOLUTION:
+- Verify log files exist before creating tail window
+- Check file paths are correct (absolute paths recommended)
+- Ensure tail command is available on system
+- Look at tmux window to see actual error
+
+ISSUE: Research task not running
+SOLUTION:
+- Check that codex CLI is on PATH
+- Verify research_args are valid for your codex version
+- Check tmux window to see actual command output
+- Look at logs/<research_id>.log for errors
+
+DEBUGGING TIPS
+
+1. Check Events:
+```bash
+tail -f .orchestrator/runs/<run_id>/events.ndjson | jq
+```
+
+2. Check Registry:
+```bash
+cat .orchestrator/runs/<run_id>/registry.json | jq
+```
+
+3. View Tmux Session:
+```bash
+tmux attach -t orch_<run_id>
+tmux list-windows -t orch_<run_id>
+```
+
+4. Check Research Prompt:
+```bash
+cat .orchestrator/runs/<run_id>/artifacts/research_*_prompt.txt
+```
+
+5. Monitor Watcher:
+```python
+import logging
+logging.basicConfig(level=logging.DEBUG)
+# Now watcher will log debug info
+```
+
+═══════════════════════════════════════════════════════════════════════
+
+For more examples, see:
+- examples/research_and_monitoring_example.py
+- tests/test_integration_research.py
+- tests/test_watcher.py
+
+For implementation details, see:
+- FEATURE_SUMMARY.txt
+- IMPLEMENTATION.md

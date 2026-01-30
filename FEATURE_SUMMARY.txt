@@ -1,0 +1,240 @@
+IMPLEMENTATION SUMMARY: Research Task Spawning and Watchdog-based File Monitoring
+==================================================================================
+
+This document summarizes the features implemented for test failure escalation
+and file monitoring in the Synchro-orchestrator project.
+
+FEATURES IMPLEMENTED
+--------------------
+
+1. RESEARCH TASK SPAWNING (Test Failure Escalation)
+   ------------------------------------------------
+   Location: src/orch/supervisor.py
+
+   Added Methods:
+   - spawn_research_task(run_id, failure_sig, research_id)
+     * Creates a research-focused Codex worker in a new tmux window
+     * Uses codex.research_args from config (default: ["--json", "--search"])
+     * Generates a specialized prompt for root cause investigation
+     * Logs research_start event
+     * Updates registry with research agent info
+
+   Enhanced Methods:
+   - record_test_failure(run_id, output)
+     * Now uses configurable duplicate threshold (default: 2)
+     * Automatically spawns research task when threshold is reached
+     * Returns failure signature if research is triggered
+
+   Configuration:
+   - Added failure_duplicate_threshold to ToolConfig (default: 2)
+   - Added failure_duplicate_threshold to OrchestratorCfg
+   - Threshold is configurable via config.yaml
+
+   Research Task Behavior:
+   - Creates unique research window: research_<fingerprint>
+   - Uses specialized research args from config
+   - Writes prompt to artifacts/<research_id>_prompt.txt
+   - Logs to logs/<research_id>.log
+   - Updates registry with running research agent
+   - Emits research_started event
+
+2. WATCHDOG-BASED FILE MONITORING
+   ------------------------------
+   Location: src/orch/watcher.py
+
+   New Module: RunWatcher
+   - Uses watchdog library for efficient file system monitoring
+   - Monitors events.ndjson for new events
+   - Monitors log files for updates
+   - Detects worker completion and errors
+   - Provides callback-based event handling
+
+   Features:
+   - Real-time event detection (no polling)
+   - Tracks file positions to avoid re-processing
+   - Deduplicates events to prevent double-processing
+   - Background thread for event processing
+   - Context manager support for clean resource management
+
+   Callbacks:
+   - on_event: Called when any new event is detected
+   - on_log_update: Called when log files are modified
+   - on_worker_done: Called when worker_done event is detected
+
+   Integration Module: src/orch/supervisor_with_watcher.py
+   - SupervisorWithWatcher class wraps Supervisor
+   - Provides event-driven monitoring alongside polling
+   - Handles multiple runs simultaneously
+   - Includes example event handlers for:
+     * Test failures
+     * Research escalations
+     * Worker completions
+     * Log error detection
+
+3. LOG TAILING FUNCTIONALITY
+   -------------------------
+   Location: src/orch/tmux.py
+
+   Added Methods:
+   - create_tail_window(session, window, log_files)
+     * Creates a tmux window that tails specific log files
+     * Supports single or multiple files
+     * Uses tail -f for real-time updates
+
+   - create_watch_window(session, window, run_root)
+     * Creates a watch window for all worker logs
+     * Tails all *.log files in the logs directory
+     * Shows real-time output from all active workers
+     * Handles case where no logs exist yet
+
+FILE STRUCTURE
+--------------
+
+New Files:
+  src/orch/watcher.py                       - RunWatcher implementation
+  src/orch/supervisor_with_watcher.py       - Integration example
+  examples/research_and_monitoring_example.py - Usage examples
+  tests/test_watcher.py                     - Unit tests
+  FEATURE_SUMMARY.txt                       - This file
+
+Modified Files:
+  src/orch/supervisor.py                    - Added spawn_research_task method
+  src/orch/config.py                        - Added failure_duplicate_threshold
+  src/orch/tmux.py                          - Added log tailing methods
+
+CONFIGURATION
+-------------
+
+Example config.yaml:
+
+```yaml
+orchestrator:
+  failure_duplicate_threshold: 2  # spawn research after N failures
+
+codex:
+  cli: "codex"
+  worker_args: ["--json", "--full-auto"]
+  research_args: ["--json", "--search"]  # special args for research tasks
+```
+
+USAGE EXAMPLES
+--------------
+
+1. Research Task Spawning:
+
+```python
+from orch.supervisor import Supervisor, ToolConfig
+
+tools = ToolConfig(
+    codex_cli="codex",
+    codex_research_args=["--json", "--search"],
+    failure_duplicate_threshold=2,
+)
+
+supervisor = Supervisor(repo_root, store, tmux, tools)
+run_id = supervisor.start_run("Fix authentication bug")
+
+# Simulate test failures
+test_output = "FAILED tests/test_auth.py::test_login ..."
+supervisor.record_test_failure(run_id, test_output)  # First failure
+supervisor.record_test_failure(run_id, test_output)  # Second - spawns research!
+```
+
+2. Watchdog Monitoring:
+
+```python
+from orch.watcher import RunWatcher
+
+def on_event(event):
+    print(f"Event detected: {event['event']}")
+
+with RunWatcher(run_root, on_event=on_event) as watcher:
+    # Watcher automatically detects file changes
+    # No polling needed!
+    pass
+```
+
+3. Log Tailing:
+
+```python
+from orch.tmux import TmuxManager, TmuxConfig
+
+tmux = TmuxManager(TmuxConfig())
+
+# Create watch window for all logs
+tmux.create_watch_window(session, "watch", str(run_root))
+
+# Or tail specific logs
+tmux.create_tail_window(session, "tail", [
+    "logs/agent_01.log",
+    "logs/agent_02.log",
+])
+```
+
+INTEGRATION POINTS
+------------------
+
+1. Supervisor monitors workers using monitor_workers() (polling)
+2. RunWatcher provides event-driven notifications (watchdog)
+3. Both can be used together for comprehensive monitoring
+4. Research tasks integrate seamlessly with existing worker management
+5. Log tailing windows can be created at any time during execution
+
+TESTING
+-------
+
+Run tests with:
+```bash
+pytest tests/test_watcher.py -v
+```
+
+Note: Tests require watchdog library to be installed.
+
+DEPENDENCIES
+------------
+
+Added to pyproject.toml:
+- watchdog>=4.0.1 (already present)
+
+No additional dependencies required.
+
+DESIGN NOTES
+------------
+
+1. Research Task Design:
+   - Research tasks are treated as special worker agents
+   - They use different Codex args (research_args vs worker_args)
+   - They focus on investigation, not implementation
+   - Results are written to artifacts/research_*.md
+
+2. Watcher Design:
+   - Non-blocking: runs in background thread
+   - Efficient: only processes new content
+   - Safe: deduplicates events to prevent double-processing
+   - Clean: proper resource cleanup via context manager
+
+3. Log Tailing Design:
+   - Uses native tmux windows for visual monitoring
+   - Leverages standard Unix tail command
+   - No custom log parsing required
+   - Works with any log format
+
+FUTURE ENHANCEMENTS
+-------------------
+
+Potential improvements:
+- Add log parsing for structured error extraction
+- Implement log rotation awareness in watcher
+- Add Slack notifications for research escalations
+- Support for custom research prompt templates
+- Multi-run watcher that monitors all active runs
+- Integration with run verification phase
+
+BACKWARD COMPATIBILITY
+---------------------
+
+All changes are backward compatible:
+- New methods are additions, not modifications
+- Existing supervisor methods unchanged
+- Config has sensible defaults
+- Watcher is optional (can continue using polling)

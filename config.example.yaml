@@ -1,0 +1,45 @@
+# Copy to config.yaml and edit.
+
+orchestrator:
+  # Where run state is stored (relative to repo root by default).
+  state_dir: ".orchestrator"
+  # Default max parallel worker agents.
+  max_agents: 4
+  # Default tmux binary path (usually just "tmux")
+  tmux_bin: "tmux"
+  # Default shell to use in tmux windows
+  shell: "/bin/bash"
+  # If true, the supervisor can auto-approve low-risk operations (still logs decisions)
+  minimize_human_in_loop: true
+
+claude:
+  # Claude Code CLI command (must exist on PATH)
+  cli: "claude"
+  # Headless options used for the supervisor window
+  headless_args:
+    - "-p"                 # non-interactive prompt mode
+    - "--output-format"
+    - "stream-json"        # structured output
+  # Optional: configure tools Claude can auto-use
+  allowed_tools: []
+
+codex:
+  # Codex CLI command (must exist on PATH)
+  cli: "codex"
+  # Default flags for workers (can be overridden per task)
+  worker_args:
+    - "--json"
+    - "--full-auto"
+  # The args used when escalating to online research after repeated failures
+  research_args:
+    - "--json"
+    - "--search"
+
+slack:
+  enabled: false
+  # Socket Mode app token (xapp-...)
+  app_token: "${SLACK_APP_TOKEN}"
+  # Bot token (xoxb-...)
+  bot_token: "${SLACK_BOT_TOKEN}"
+  # Default channel for updates (can be overridden)
+  default_channel: "#dev"
