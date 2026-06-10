@@ -451,6 +451,22 @@ class Supervisor:
         threshold = self.tools.failure_duplicate_threshold
         if count >= threshold:
             ev.append_simple(run_id, "supervisor", "research_escalation_triggered", {"signature": sig.fingerprint, "count": count})
+            if self.memory:
+                try:
+                    self.memory.record_escalated_failure(sig.fingerprint, run_id=run_id, detail=sig.name)
+                    # V6-502: a fix learned from an earlier run short-circuits
+                    # re-research — recall it instead of spawning a researcher.
+                    known_fix = self.memory.recall_failure_fix(sig.fingerprint)
+                except Exception:
+                    known_fix = None
+                if known_fix:
+                    ev.append_simple(
+                        run_id,
+                        "supervisor",
+                        "known_fix_recalled",
+                        {"signature": sig.fingerprint, "fix": known_fix[:500]},
+                    )
+                    return sig.fingerprint
             # spawn research task (fingerprints can contain path separators —
             # e.g. "tests/test_example.py::test_foo" — so sanitize for use in
             # filenames and tmux window names)

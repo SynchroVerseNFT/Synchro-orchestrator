@@ -107,3 +107,114 @@ class TestMemoryLabIntegration:
         assert hits
         assert any("tmux panes" in h["content"] for h in hits)
         mgr.close()
+
+
+# ----------------------------------------------------------------------
+# V6-502: failure-signature loop (escalation -> procedural memory -> recall)
+# ----------------------------------------------------------------------
+
+
+def test_normalize_failure_key_strips_volatile_parts() -> None:
+    from orch.memorylab_backend import normalize_failure_key
+
+    a = normalize_failure_key("Test  FAILED at 0xDEADBEEF  run 123456")
+    b = normalize_failure_key("test failed at 0x1234 run 99999")
+    assert a == b == "test failed at <addr> run <n>"
+
+
+@pytest.mark.skipif(not _memorylab_importable(), reason="memorylab not installed")
+def test_failure_fix_learned_in_one_run_recalled_in_later_run(tmp_path: Path) -> None:
+    from orch.memorylab_backend import MemoryLabManager
+
+    fingerprint = "tests/test_watcher.py::test_observer_join - TimeoutError at 0xABC123"
+
+    run1 = MemoryLabManager(
+        tmp_path / "memory.db",
+        use_embeddings=False,
+        memorylab_db_path=tmp_path / "memorylab.db",
+    )
+    run1.record_escalated_failure(fingerprint, run_id="run-001", detail="observer join timeout")
+    assert run1.learn_failure_fix(
+        fingerprint,
+        "Stop the watchdog observer before joining; add observer.stop() ahead of observer.join().",
+        run_id="run-001",
+    )
+    run1.close()
+
+    # A LATER RUN: fresh manager instance over the same MemoryLab db.
+    run2 = MemoryLabManager(
+        tmp_path / "memory2.db",
+        use_embeddings=False,
+        memorylab_db_path=tmp_path / "memorylab.db",
+    )
+    fix = run2.recall_failure_fix(fingerprint)
+    assert fix is not None
+    assert "observer.stop()" in fix
+    run2.close()
+
+
+def test_supervisor_skips_research_when_fix_known(tmp_path) -> None:
+    from unittest.mock import Mock
+
+    from orch.runstore import RunStore
+    from orch.state import Registry
+    from orch.supervisor import Supervisor, ToolConfig
+
+    store = RunStore(tmp_path)
+    mock_tmux = Mock()
+    mock_tmux.list_windows.return_value = []
+    memory = Mock()
+    memory.recall_failure_fix.return_value = "use observer.stop() before join"
+
+    supervisor = Supervisor(
+        repo_root=tmp_path,
+        store=store,
+        tmux=mock_tmux,
+        tools=ToolConfig(codex_cli="codex", failure_duplicate_threshold=2),
+        memory=memory,
+    )
+    meta = store.create_run("inst")
+    store.write_registry(Registry(run_id=meta.run_id, session_name="s", agents=[]))
+    out = "\n    FAILED tests/test_example.py::test_foo - AssertionError\n"
+
+    assert supervisor.record_test_failure(meta.run_id, out) is None
+    spawn = Mock()
+    supervisor.spawn_research_task = spawn
+    result = supervisor.record_test_failure(meta.run_id, out)
+
+    assert result is not None
+    spawn.assert_not_called()
+    memory.record_escalated_failure.assert_called()
+
+
+def test_supervisor_spawns_research_when_no_fix_known(tmp_path) -> None:
+    from unittest.mock import Mock
+
+    from orch.runstore import RunStore
+    from orch.state import Registry
+    from orch.supervisor import Supervisor, ToolConfig
+
+    store = RunStore(tmp_path)
+    mock_tmux = Mock()
+    mock_tmux.list_windows.return_value = []
+    memory = Mock()
+    memory.recall_failure_fix.return_value = None
+
+    supervisor = Supervisor(
+        repo_root=tmp_path,
+        store=store,
+        tmux=mock_tmux,
+        tools=ToolConfig(codex_cli="codex", failure_duplicate_threshold=2),
+        memory=memory,
+    )
+    meta = store.create_run("inst")
+    store.write_registry(Registry(run_id=meta.run_id, session_name="s", agents=[]))
+    out = "\n    FAILED tests/test_example.py::test_foo - AssertionError\n"
+
+    supervisor.record_test_failure(meta.run_id, out)
+    spawn = Mock()
+    supervisor.spawn_research_task = spawn
+    result = supervisor.record_test_failure(meta.run_id, out)
+
+    assert result is not None
+    spawn.assert_called_once()
