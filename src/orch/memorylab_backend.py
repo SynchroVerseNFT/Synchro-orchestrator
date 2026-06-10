@@ -171,3 +171,67 @@ class MemoryLabManager(MemoryManager):
         payload["memorylab_backend"] = self._lab_available is True
         payload["memorylab_db_path"] = str(self._ml_db_path)
         return payload
+
+    # ------------------------------------------------------------------
+    # Failure-signature loop (V6-502): escalated failures become
+    # MemoryLab procedural memories; later runs recall the fix instead of
+    # re-researching. The shared key is normalize_failure_key on both the
+    # learn and recall sides — learn_procedure derives a deterministic
+    # procedure ID from it, so repeated learns upsert.
+    # ------------------------------------------------------------------
+    def learn_failure_fix(self, fingerprint: str, fix: str, *, run_id: str = "") -> bool:
+        lab = self._memorylab()
+        if lab is None:
+            return False
+        try:
+            lab.learn_procedure(
+                error=normalize_failure_key(fingerprint),
+                fix=fix,
+                title=f"fix for {fingerprint[:60]}",
+                user_id=self._user_id,
+                metadata={"orch_run_id": run_id, "orch_fingerprint": fingerprint},
+            )
+            return True
+        except Exception:
+            return False
+
+    def recall_failure_fix(self, fingerprint: str, *, min_score: float = 0.0) -> Optional[str]:
+        lab = self._memorylab()
+        if lab is None:
+            return None
+        try:
+            ranked = lab.recall_procedures(normalize_failure_key(fingerprint), top_k=1)
+        except Exception:
+            return None
+        if not ranked:
+            return None
+        procedure, score = ranked[0]
+        if score < min_score:
+            return None
+        # learn_procedure(error=..., fix=...) stores the fix as the
+        # procedure's steps/goal; reassemble it for the caller.
+        parts: List[str] = []
+        for step in getattr(procedure, "steps", None) or []:
+            action = getattr(step, "action", None)
+            if action is None and isinstance(step, dict):
+                action = step.get("action")
+            if action:
+                parts.append(str(action))
+        fix = "; ".join(parts) or str(getattr(procedure, "goal", "") or "")
+        return fix or None
+
+
+def normalize_failure_key(fingerprint: str) -> str:
+    """Shared failure-signature key for learn/recall across runs.
+
+    Lowercased, whitespace collapsed, volatile hex addresses and long digit
+    runs stripped — the same fingerprint phrased by different runs maps to
+    the same procedural-memory key.
+    """
+    import re
+
+    key = str(fingerprint).strip().lower()
+    key = re.sub(r"0x[0-9a-f]+", "<addr>", key)
+    key = re.sub(r"\b\d{4,}\b", "<n>", key)
+    key = re.sub(r"\s+", " ", key)
+    return key

@@ -196,6 +196,26 @@ class MemoryManager:
     # ------------------------------------------------------------------
     # Stats
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # Failure-signature loop (V6-502). The base manager records escalations
+    # as ordinary memories; learn/recall of procedural fixes is only
+    # available on the MemoryLab-backed manager.
+    # ------------------------------------------------------------------
+    def record_escalated_failure(self, fingerprint: str, *, run_id: str = "", detail: str = "") -> None:
+        self.add(
+            f"Escalated repeated test failure: {fingerprint}\n{detail}".strip(),
+            summary=f"escalated failure {fingerprint[:80]}",
+            run_id=run_id,
+            kind="failure_escalation",
+            meta={"fingerprint": fingerprint},
+        )
+
+    def learn_failure_fix(self, fingerprint: str, fix: str, *, run_id: str = "") -> bool:
+        return False
+
+    def recall_failure_fix(self, fingerprint: str, *, min_score: float = 0.0) -> Optional[str]:
+        return None
+
     def stats(self, project: str = "") -> Dict[str, Any]:
         return {
             "total_memories": self.store.count(project=project),
