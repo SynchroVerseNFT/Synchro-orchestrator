@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import List, Optional, Dict, Set
+import re
 import subprocess
 import json
 import time
@@ -450,8 +451,11 @@ class Supervisor:
         threshold = self.tools.failure_duplicate_threshold
         if count >= threshold:
             ev.append_simple(run_id, "supervisor", "research_escalation_triggered", {"signature": sig.fingerprint, "count": count})
-            # spawn research task
-            research_id = f"research_{sig.fingerprint[:16]}"
+            # spawn research task (fingerprints can contain path separators —
+            # e.g. "tests/test_example.py::test_foo" — so sanitize for use in
+            # filenames and tmux window names)
+            safe_fragment = re.sub(r"[^A-Za-z0-9_.-]", "_", sig.fingerprint[:16])
+            research_id = f"research_{safe_fragment}"
             self.spawn_research_task(run_id, sig, research_id)
             return sig.fingerprint
         return None
@@ -509,9 +513,11 @@ CONSTRAINTS:
 
         # Build command to invoke codex with research args
         prompt_file = run_root / "artifacts" / f"{research_id}_prompt.txt"
+        prompt_file.parent.mkdir(parents=True, exist_ok=True)
         prompt_file.write_text(prompt, encoding="utf-8")
 
         log_file = run_root / "logs" / f"{research_id}.log"
+        log_file.parent.mkdir(parents=True, exist_ok=True)
 
         cmd = (
             f"cd '{self.repo_root}' && "

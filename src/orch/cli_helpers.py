@@ -5,12 +5,12 @@ from .config import AppConfig
 from .tmux import TmuxConfig, TmuxManager
 from .runstore import RunStore
 from .supervisor import Supervisor, ToolConfig
-from .memory import MemoryManager
+from .memory import create_memory_manager
 
 
 def _make_memory(repo_root, state_dir):
     db_path = (repo_root / state_dir / "memory.db").resolve()
-    return MemoryManager(db_path)
+    return create_memory_manager(db_path)
 
 
 def start_run_from_instruction(instruction: str, config_path: str, slack_channel: str | None = None, slack_client=None) -> str:
