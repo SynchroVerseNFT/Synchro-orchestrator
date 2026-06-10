@@ -10,6 +10,36 @@ from typing import Any, Dict, List, Optional
 from .memory_store import MemoryStore
 
 
+def create_memory_manager(
+    db_path: Path,
+    *,
+    use_embeddings: bool = True,
+    backend: Optional[str] = None,
+) -> "MemoryManager":
+    """Factory: return a MemoryLab-backed manager when available.
+
+    ``backend`` (or env ``ORCH_MEMORY_BACKEND``) may be ``memorylab``,
+    ``sqlite``, or ``auto`` (default). ``auto`` upgrades to MemoryLab when the
+    package imports cleanly and silently falls back to the local store
+    otherwise — same contract as the optional embeddings engine.
+    """
+    import os
+
+    choice = (backend or os.environ.get("ORCH_MEMORY_BACKEND") or "auto").lower()
+    if choice not in ("memorylab", "sqlite", "auto"):
+        raise ValueError(f"unknown memory backend {choice!r}")
+    if choice in ("memorylab", "auto"):
+        from .memorylab_backend import MemoryLabManager, memorylab_available
+
+        if memorylab_available():
+            return MemoryLabManager(db_path, use_embeddings=use_embeddings)
+        if choice == "memorylab":
+            raise RuntimeError(
+                "ORCH_MEMORY_BACKEND=memorylab but the memorylab package is not importable"
+            )
+    return MemoryManager(db_path, use_embeddings=use_embeddings)
+
+
 class MemoryManager:
     """Facade over MemoryStore + optional embedding engine."""
 
